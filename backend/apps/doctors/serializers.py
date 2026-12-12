@@ -97,8 +97,8 @@ class DoctorScheduleWriteSerializer(serializers.ModelSerializer):
         )
 
 
-class CandidateSlotSerializer(serializers.Serializer):
-    """Output serializer for a single candidate appointment slot."""
+class AvailableSlotSerializer(serializers.Serializer):
+    """Output serializer for a single available appointment slot."""
 
     start_time = serializers.CharField()
     end_time = serializers.CharField()
@@ -111,6 +111,4 @@ class DoctorAvailabilitySerializer(serializers.Serializer):
     date = serializers.DateField()
     weekday = serializers.IntegerField()
     timezone = serializers.CharField()
-    availability_type = serializers.CharField()
-    note = serializers.CharField()
-    candidate_slots = CandidateSlotSerializer(many=True)
+    available_slots = AvailableSlotSerializer(many=True)

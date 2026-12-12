@@ -42,4 +42,8 @@ class IsOwner(BasePermission):
             return obj.user_id == user.id
         if hasattr(obj, "user"):
             return obj.user == user
+        if hasattr(obj, "patient_id"):
+            return obj.patient_id == user.id
+        if hasattr(obj, "patient"):
+            return obj.patient == user
         return False

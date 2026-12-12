@@ -80,38 +80,41 @@ Index: `(doctor, weekday, is_active)` (`idx_sched_doc_day_active`).
 | `POST` | `/api/v1/doctors/{id}/schedules/` | `ADMIN` | Create schedule for `{id}` |
 | `PATCH` | `/api/v1/schedules/{id}/` | `ADMIN` | Update schedule |
 | `DELETE` | `/api/v1/schedules/{id}/` | `ADMIN` | Soft-deactivates schedule (`is_active=False`) |
-| `GET` | `/api/v1/doctors/{id}/availability/?date=YYYY-MM-DD` | Public | Schedule-derived candidate slots |
+| `GET` | `/api/v1/doctors/{id}/availability/?date=YYYY-MM-DD` | Public | Real-time available slots (excludes booked/completed appointments & active reservations) |
+| `POST` | `/api/v1/appointments/` | `PATIENT` | Book appointment for authenticated patient |
+| `GET` | `/api/v1/appointments/my/` | `PATIENT` | Paginated list of own appointments |
+| `GET` | `/api/v1/appointments/{id}/` | `ADMIN` or `IsOwner` | Appointment detail |
+| `POST` | `/api/v1/appointments/{id}/cancel/` | `ADMIN` or `IsOwner` | Cancel `BOOKED` appointment & release slot |
+| `GET` | `/api/v1/admin/appointments/` | `ADMIN` | List all clinic appointments |
+| `POST` | `/api/v1/admin/appointments/` | `ADMIN` | Book for an existing patient (`PAY_AT_COUNTER`) |
+| `PATCH` | `/api/v1/admin/appointments/{id}/` | `ADMIN` | Update `patient_note` or `payment_status` |
+| `POST` | `/api/v1/admin/appointments/{id}/complete/` | `ADMIN` | Mark `BOOKED` appointment as `COMPLETED` |
 
 ---
 
-## Availability Calculation Behaviour & Limitation
+## Module 3: Appointments, Reservations & Availability
 
-`GET /api/v1/doctors/{id}/availability/?date=YYYY-MM-DD`:
-1. Validates `date` (`YYYY-MM-DD`) and rejects past dates using `timezone.localdate()` (`Asia/Kolkata`).
-2. Requires an active `Doctor` (returns `404` if missing or inactive).
-3. Queries active `DoctorSchedule` rows for `target_date.weekday()` and generates slots of `slot_duration_minutes`, excluding any slot overlapping `[break_start, break_end)`.
-4. **Module 2 Limitation**: `Appointment` and `SlotReservation` models do not exist until Module 3. The endpoint returns `"availability_type": "schedule_candidates"` with `"candidate_slots"`, not confirmed available slots.
+### `Appointment` (`appointments_appointment`)
 
-### Example Request & Response
+- Stores `patient`, `doctor`, `appointment_date`, `start_time`, `end_time`, `status` (`BOOKED`, `CANCELLED`, `COMPLETED`), `booking_source` (`PATIENT_MANUAL`, `PATIENT_AI`, `ADMIN_MANUAL`, `ADMIN_AI`), `payment_method` (`RAZORPAY`, `PAY_AT_COUNTER`), `payment_status` (`PENDING`, `PAID`, `FAILED`, `REFUNDED`), `consultation_fee_snapshot` (`DecimalField(10, 2)`), `patient_note`, `created_by`, `cancelled_at`, `cancellation_reason`.
+- **State transitions**: `BOOKED -> CANCELLED` (via `/cancel/`) or `BOOKED -> COMPLETED` (Admin only via `/complete/`). `CANCELLED` and `COMPLETED` are terminal states.
 
-```http
-GET /api/v1/doctors/11111111-1111-1111-1111-111111111111/availability/?date=2026-12-21
-```
+### `SlotReservation` (`appointments_slot_reservation`) & Future Razorpay Flow
 
-```json
-{
-  "doctor_id": "11111111-1111-1111-1111-111111111111",
-  "date": "2026-12-21",
-  "weekday": 0,
-  "timezone": "Asia/Kolkata",
-  "availability_type": "schedule_candidates",
-  "note": "Candidate slots generated from the doctor's active schedule. Existing appointments and slot reservations are not subtracted yet.",
-  "candidate_slots": [
-    {"start_time": "09:00", "end_time": "09:30"},
-    {"start_time": "09:30", "end_time": "10:00"}
-  ]
-}
-```
+- Holds a slot temporarily (`ACTIVE`, `CONVERTED`, `EXPIRED`, `RELEASED`) with `expires_at`.
+- Expired reservations (`expires_at <= now()`) never block availability even before `expire_slot_reservations()` updates their status.
+- In a future Razorpay module, checkout will call `create_slot_reservation(...)`, create the Razorpay order, and upon webhook/verification call `convert_reservation_to_appointment(...)` inside a transaction.
+
+### Centralized Booking & Double-Booking Prevention
+
+- All booking, reservation, cancellation, and completion logic lives in `apps/appointments/services.py`.
+- **Concurrency strategy**: Every booking/reservation operation runs inside `transaction.atomic()` and acquires a row lock on the parent `Doctor` via `Doctor.objects.select_for_update()`. While holding the lock, the service validates the schedule slot, checks overlapping `BOOKED`/`COMPLETED` appointments, and checks overlapping `ACTIVE` unexpired reservations.
+- A partial unique constraint `uq_appt_active_slot` on `(doctor, appointment_date, start_time)` where `status IN ('BOOKED', 'COMPLETED')` provides database-level defense-in-depth (mapped to HTTP `409 Conflict`).
+- **Limitation**: A PostgreSQL `EXCLUDE USING gist` constraint (which requires `btree_gist`) is not used so migrations stay portable; overlapping-range prevention relies on `Doctor.objects.select_for_update()` serialization.
+
+### Availability Calculation
+
+- `get_doctor_availability` in `apps/doctors/services.py` generates slots from active `DoctorSchedule`s for `target_date.weekday()`, excludes breaks, excludes `BOOKED`/`COMPLETED` appointments, and excludes `ACTIVE` unexpired `SlotReservation`s.
 
 ---
 

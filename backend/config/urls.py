@@ -8,6 +8,7 @@ from drf_spectacular.views import (
     SpectacularSwaggerView,
 )
 
+from apps.appointments.urls import admin_appointment_urlpatterns, appointment_urlpatterns
 from apps.doctors.urls import doctor_urlpatterns, schedule_urlpatterns
 from common.views import HealthCheckView
 
@@ -17,6 +18,8 @@ api_v1_patterns = [
     path("patients/", include("apps.patients.urls")),
     path("doctors/", include((doctor_urlpatterns, "doctors"))),
     path("schedules/", include((schedule_urlpatterns, "schedules"))),
+    path("appointments/", include((appointment_urlpatterns, "appointments"))),
+    path("admin/appointments/", include((admin_appointment_urlpatterns, "admin-appointments"))),
     path("schema/", SpectacularAPIView.as_view(), name="schema"),
     path("docs/", SpectacularSwaggerView.as_view(url_name="schema"), name="swagger-ui"),
     path("redoc/", SpectacularRedocView.as_view(url_name="schema"), name="redoc"),

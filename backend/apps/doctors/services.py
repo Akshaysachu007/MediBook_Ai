@@ -166,13 +166,13 @@ def _time_overlaps_break(
     return slot_start < break_end_dt and slot_end > break_start_dt
 
 
-def generate_candidate_slots_for_schedule(
+def generate_schedule_slot_pairs(
     *,
     schedule: DoctorSchedule,
     target_date: date,
-) -> list[dict[str, str]]:
+) -> list[tuple[Any, Any]]:
     """
-    Generate candidate appointment time slots for a single active schedule on target_date.
+    Generate candidate (start_time, end_time) time pairs for a single active schedule.
 
     Uses the clinic's configured timezone consistently.
     """
@@ -192,30 +192,33 @@ def generate_candidate_slots_for_schedule(
         break_end_dt = timezone.make_aware(datetime.combine(target_date, schedule.break_end), tz)
 
     duration = timedelta(minutes=schedule.slot_duration_minutes)
-    slots: list[dict[str, str]] = []
+    pairs: list[tuple[Any, Any]] = []
     cursor = start_dt
 
     while cursor + duration <= end_dt:
         slot_end = cursor + duration
         if not _time_overlaps_break(cursor, slot_end, break_start_dt, break_end_dt):
-            slots.append(
-                {
-                    "start_time": cursor.strftime("%H:%M"),
-                    "end_time": slot_end.strftime("%H:%M"),
-                }
-            )
+            pairs.append((cursor.time(), slot_end.time()))
         cursor = slot_end
 
-    return slots
+    return pairs
+
+
+def _intervals_overlap(start_a: Any, end_a: Any, start_b: Any, end_b: Any) -> bool:
+    """Return True if [start_a, end_a) overlaps [start_b, end_b)."""
+    return start_a < end_b and end_a > start_b
 
 
 def get_doctor_availability(*, doctor_id: UUID, date_str: str | None) -> dict[str, Any]:
     """
-    Compute schedule-derived candidate appointment slots for an active doctor on a date.
+    Compute genuinely available appointment slots for an active doctor on a date.
 
-    Note: Appointment and SlotReservation models are not implemented yet (Module 3).
-    Returned slots are schedule candidates only, not confirmed available slots.
+    Excludes slots overlapping BOOKED/COMPLETED appointments and ACTIVE unexpired
+    SlotReservations. Ignores CANCELLED appointments and EXPIRED/RELEASED/CONVERTED
+    reservations.
     """
+    from apps.appointments.models import Appointment, SlotReservation
+
     target_date = parse_and_validate_target_date(date_str)
 
     doctor = Doctor.objects.filter(pk=doctor_id, is_active=True).first()
@@ -229,21 +232,55 @@ def get_doctor_availability(*, doctor_id: UUID, date_str: str | None) -> dict[st
         is_active=True,
     ).order_by("start_time")
 
-    candidate_slots: list[dict[str, str]] = []
+    candidate_pairs: list[tuple[Any, Any]] = []
     for schedule in schedules:
-        candidate_slots.extend(
-            generate_candidate_slots_for_schedule(schedule=schedule, target_date=target_date)
+        candidate_pairs.extend(
+            generate_schedule_slot_pairs(schedule=schedule, target_date=target_date)
         )
+
+    if not candidate_pairs:
+        return {
+            "doctor_id": str(doctor.id),
+            "date": target_date.isoformat(),
+            "weekday": weekday,
+            "timezone": timezone.get_current_timezone_name(),
+            "available_slots": [],
+        }
+
+    occupied_appointments = list(
+        Appointment.objects.filter(
+            doctor=doctor,
+            appointment_date=target_date,
+            status__in=[Appointment.Status.BOOKED, Appointment.Status.COMPLETED],
+        ).values_list("start_time", "end_time")
+    )
+
+    active_reservations = list(
+        SlotReservation.objects.filter(
+            doctor=doctor,
+            appointment_date=target_date,
+            status=SlotReservation.Status.ACTIVE,
+            expires_at__gt=timezone.now(),
+        ).values_list("start_time", "end_time")
+    )
+
+    blocked_intervals = occupied_appointments + active_reservations
+    available_slots = [
+        {
+            "start_time": slot_start.strftime("%H:%M"),
+            "end_time": slot_end.strftime("%H:%M"),
+        }
+        for slot_start, slot_end in candidate_pairs
+        if not any(
+            _intervals_overlap(slot_start, slot_end, b_start, b_end)
+            for b_start, b_end in blocked_intervals
+        )
+    ]
 
     return {
         "doctor_id": str(doctor.id),
         "date": target_date.isoformat(),
         "weekday": weekday,
         "timezone": timezone.get_current_timezone_name(),
-        "availability_type": "schedule_candidates",
-        "note": (
-            "Candidate slots generated from the doctor's active schedule. "
-            "Existing appointments and slot reservations are not subtracted yet."
-        ),
-        "candidate_slots": candidate_slots,
+        "available_slots": available_slots,
     }

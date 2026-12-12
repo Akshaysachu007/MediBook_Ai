@@ -59,9 +59,8 @@ class TestDoctorAvailability:
         response = self.client.get(self.url, {"date": target_monday.isoformat()})
 
         assert response.status_code == status.HTTP_200_OK
-        assert response.data["availability_type"] == "schedule_candidates"
         assert response.data["timezone"] == "Asia/Kolkata"
-        assert response.data["candidate_slots"] == [
+        assert response.data["available_slots"] == [
             {"start_time": "09:00", "end_time": "09:30"},
             {"start_time": "09:30", "end_time": "10:00"},
             {"start_time": "11:00", "end_time": "11:30"},
@@ -72,7 +71,7 @@ class TestDoctorAvailability:
         target_sunday = _next_weekday(timezone.localdate(), DoctorSchedule.Weekday.SUNDAY)
         response = self.client.get(self.url, {"date": target_sunday.isoformat()})
         assert response.status_code == status.HTTP_200_OK
-        assert response.data["candidate_slots"] == []
+        assert response.data["available_slots"] == []
 
     def test_inactive_doctor_returns_404(self):
         self.doctor.is_active = False
@@ -108,5 +107,5 @@ class TestDoctorAvailability:
             past_res = self.client.get(self.url, {"date": "2026-12-20"})
 
         assert ok_res.status_code == status.HTTP_200_OK
-        assert len(ok_res.data["candidate_slots"]) == 2
+        assert len(ok_res.data["available_slots"]) == 2
         assert past_res.status_code == status.HTTP_400_BAD_REQUEST
